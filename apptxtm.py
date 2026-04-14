@@ -13,9 +13,9 @@ st.set_page_config(page_title="Dinamik Metraj Motoru", page_icon="🏗️", layo
 st.title("🚀 Dinamik Metraj Motoru v2.0")
 st.markdown("""
 Bu araç, DXF formatındaki statik kalıp/donatı planlarından otomatik olarak demir metrajı ve icmali çıkarır.
-* Eksik boylar **130 + 60Ø** kuralı ile tamamlanır.
-* Dairesel kolon, dikdörtgen kolon, kiriş ve döşemeler otomatik sınıflandırılır.
-* **Hata Ayıklama Modu:** Okunan metinlerin AutoCAD X ve Y koordinatları Excel'e aktarılır.
+* **Akıllı Temizlik:** Tam olarak üst üste binen mükerrer donatı yazıları (X,Y koordinatına göre) otomatik elenir.
+* **Eleman Sınıflandırma:** Kolon, kiriş, perde ve döşemeler poze göre otomatik gruplanır.
+* **Hata Ayıklama:** Her donatının AutoCAD koordinatları Excel raporuna eklenir.
 """)
 
 # --- YARDIMCI FONKSİYONLAR ---
@@ -45,10 +45,12 @@ def eleman_tipi_belirle(poz_no, ham_metin):
 uploaded_file = st.file_uploader("📂 DXF Dosyasını Yükleyin", type=['dxf'])
 
 if uploaded_file is not None:
+    # Geçici dosya oluşturma
     with tempfile.NamedTemporaryFile(delete=False, suffix=".dxf") as tmp:
         tmp.write(uploaded_file.getvalue())
         dxf_yolu = tmp.name
 
+    # Layer Keşfi
     try:
         doc = ezdxf.readfile(dxf_yolu)
         tum_layerlar = [layer.dxf.name for layer in doc.layers]
@@ -74,6 +76,7 @@ if uploaded_file is not None:
         else:
             birim_carpani = 1.0
 
+    # Metraj Çıkar Butonu
     if st.button("⚙️ Metrajı Hesapla ve Excel Oluştur", type="primary"):
         with st.spinner("Donatılar analiz ediliyor, lütfen bekleyin..."):
             msp = doc.modelspace()
@@ -89,10 +92,11 @@ if uploaded_file is not None:
                     x_koor = 0.0
                     y_koor = 0.0
                     
+                    # Sadece saf metinleri (TEXT/MTEXT) okuyarak gizli blok tekrarlarını eliyoruz
                     if e.dxftype() in ['TEXT', 'MTEXT']:
                         ham_metin = e.dxf.text if e.dxftype() == 'TEXT' else e.plain_text()
                         try:
-                            # X ve Y Koordinatlarını alıyoruz
+                            # Koordinat verilerini çekiyoruz
                             x_koor = round(e.dxf.insert.x, 3)
                             y_koor = round(e.dxf.insert.y, 3)
                         except:
@@ -116,6 +120,7 @@ if uploaded_file is not None:
                             else:
                                 adet = int(adet_str)
                             
+                            # Poz numarasını metnin içinden ayıkla
                             if poz_no == "-" or poz_no == "":
                                 start_idx = match_cap.start()
                                 onceki_metin = ham_metin[:start_idx]
@@ -123,12 +128,14 @@ if uploaded_file is not None:
                                 if poz_bul:
                                     poz_no = poz_bul[-1] 
                             
+                            # Boy bilgisini ayıkla (L=...)
                             match_boy = re.search(r"[lL]\s*=?\s*(\d+\.?\d*)", ham_metin)
                             if match_boy:
                                 okunan_deger = float(match_boy.group(1))
                                 boy_cm = okunan_deger * birim_carpani
                                 kural = f"L={okunan_deger} okundu"
                             else:
+                                # L yazmıyorsa şantiye kuralı devrede
                                 cap_cm = cap / 10.0
                                 boy_cm = 130.0 + (60.0 * cap_cm)
                                 kural = "130+60Ø Formülü"
@@ -144,8 +151,8 @@ if uploaded_file is not None:
                                 "Adet": adet,
                                 "Boy (m)": round(boy_m, 2),
                                 "Ağırlık (kg)": round(agirlik, 2),
-                                "X Koordinatı": x_koor,  # EKLENDİ
-                                "Y Koordinatı": y_koor,  # EKLENDİ
+                                "X Koordinatı": x_koor,
+                                "Y Koordinatı": y_koor,
                                 "Hesap Kaynağı": kural,
                                 "Ham Metin": ham_metin
                             })
@@ -156,16 +163,28 @@ if uploaded_file is not None:
                                 "Y Koordinatı": y_koor
                             })
 
+            # Analiz Sonrası Temizlik ve Raporlama
             if blok_verileri:
-                st.success(f"🎉 İşlem Tamamlandı! Toplam {len(blok_verileri)} adet donatı kalemi işlendi.")
-                
                 df = pd.DataFrame(blok_verileri)
+                
+                # --- KRİTİK ADIM: KOORDİNAT BAZLI TEKRAR SİLME ---
+                onceki_sayi = len(df)
+                # Metni ve Konumu (X,Y) birebir aynı olanları temizle
+                df = df.drop_duplicates(subset=['Ham Metin', 'X Koordinatı', 'Y Koordinatı'])
+                silinen = onceki_sayi - len(df)
+                
+                if silinen > 0:
+                    st.warning(f"🧹 Çizimde üst üste binmiş {silinen} adet mükerrer yazı tespit edildi ve elendi.")
+                
+                st.success(f"🎉 İşlem Tamamlandı! Toplam {len(df)} adet özgün donatı kalemi işlendi.")
+
                 try:
                     df['Poz_Siralama'] = pd.to_numeric(df['Poz'], errors='coerce')
                     df = df.sort_values(by=['Eleman Tipi', 'Poz_Siralama']).drop(columns=['Poz_Siralama'])
                 except:
                     df = df.sort_values(by=['Eleman Tipi', 'Poz'])
 
+                # İcmal Tablosu (Pivot)
                 pivot_icmal = df.pivot_table(
                     values='Ağırlık (kg)', 
                     index='Eleman Tipi', 
@@ -181,11 +200,7 @@ if uploaded_file is not None:
                 with tab2:
                     st.dataframe(df, use_container_width=True)
 
-                if okunamayan_metinler:
-                    st.warning(f"⚠️ {len(okunamayan_metinler)} adet yazının formatı anlaşılamadı.")
-                    with st.expander("Okunamayan Metinleri Gör"):
-                        st.dataframe(pd.DataFrame(okunamayan_metinler))
-
+                # Excel Hazırlama
                 excel_buffer = io.BytesIO()
                 with pd.ExcelWriter(excel_buffer, engine='xlsxwriter') as writer:
                     df.to_excel(writer, sheet_name="TUM_KAYITLAR", index=False)
@@ -202,10 +217,10 @@ if uploaded_file is not None:
                     type="primary"
                 )
             else:
-                st.warning("Seçilen layer'da donatı formatına uygun metin bulunamadı. Lütfen layer'ı kontrol edin.")
+                st.warning("Seçilen layer'da donatı formatına uygun metin bulunamadı.")
 
+    # Geçici dosyayı temizle
     try:
         os.remove(dxf_yolu)
     except:
-        pass
         pass
