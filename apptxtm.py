@@ -15,7 +15,7 @@ st.markdown("""
 Bu araç, DXF formatındaki statik kalıp/donatı planlarından otomatik olarak demir metrajı ve icmali çıkarır.
 * Eksik boylar **130 + 60Ø** kuralı ile tamamlanır.
 * Dairesel kolon, dikdörtgen kolon, kiriş ve döşemeler otomatik sınıflandırılır.
-* **Güncelleme:** Çift okumaları engellemek için sadece görünür metinler (TEXT/MTEXT) işlenir.
+* **Hata Ayıklama Modu:** Okunan metinlerin AutoCAD X ve Y koordinatları Excel'e aktarılır.
 """)
 
 # --- YARDIMCI FONKSİYONLAR ---
@@ -45,12 +45,10 @@ def eleman_tipi_belirle(poz_no, ham_metin):
 uploaded_file = st.file_uploader("📂 DXF Dosyasını Yükleyin", type=['dxf'])
 
 if uploaded_file is not None:
-    # Streamlit yüklenen dosyayı bellekte tutar, ezdxf okuyabilsin diye geçici bir dosyaya yazıyoruz.
     with tempfile.NamedTemporaryFile(delete=False, suffix=".dxf") as tmp:
         tmp.write(uploaded_file.getvalue())
         dxf_yolu = tmp.name
 
-    # Layer Keşfi
     try:
         doc = ezdxf.readfile(dxf_yolu)
         tum_layerlar = [layer.dxf.name for layer in doc.layers]
@@ -59,11 +57,9 @@ if uploaded_file is not None:
         st.error(f"❌ DXF okuma hatası: {e}")
         st.stop()
 
-    # Kullanıcı Seçimleri (Yan Yana İki Sütun)
     col1, col2 = st.columns(2)
     
     with col1:
-        # Önce olası layerları, sonra tüm layerları listeye ekle (Kullanıcıya kolaylık)
         gosterilecek_layerlar = olasi_layerlar + [l for l in tum_layerlar if l not in olasi_layerlar]
         hedef_layer = st.selectbox("🔍 Poz Yazılarının Bulunduğu Layer", options=gosterilecek_layerlar)
         
@@ -78,7 +74,6 @@ if uploaded_file is not None:
         else:
             birim_carpani = 1.0
 
-    # Metraj Çıkar Butonu
     if st.button("⚙️ Metrajı Hesapla ve Excel Oluştur", type="primary"):
         with st.spinner("Donatılar analiz ediliyor, lütfen bekleyin..."):
             msp = doc.modelspace()
@@ -91,15 +86,19 @@ if uploaded_file is not None:
                 if hasattr(e.dxf, 'layer') and str(e.dxf.layer).upper() == hedef_layer.upper():
                     ham_metin = ""
                     poz_no = "-"
+                    x_koor = 0.0
+                    y_koor = 0.0
                     
-                    # --- DEĞİŞİKLİK YAPILAN KISIM ---
-                    # Arka plandaki INSERT (Blok) okumalarını devre dışı bıraktık.
-                    # Sadece ekranda gözle görülen TEXT ve MTEXT objelerini okutuyoruz.
                     if e.dxftype() in ['TEXT', 'MTEXT']:
                         ham_metin = e.dxf.text if e.dxftype() == 'TEXT' else e.plain_text()
+                        try:
+                            # X ve Y Koordinatlarını alıyoruz
+                            x_koor = round(e.dxf.insert.x, 3)
+                            y_koor = round(e.dxf.insert.y, 3)
+                        except:
+                            pass
                     else:
-                        continue # INSERT ve diğer tipleri atla, alt satırlara inme.
-                    # --------------------------------
+                        continue 
                             
                     ham_metin = ham_metin.strip()
                     
@@ -145,13 +144,18 @@ if uploaded_file is not None:
                                 "Adet": adet,
                                 "Boy (m)": round(boy_m, 2),
                                 "Ağırlık (kg)": round(agirlik, 2),
+                                "X Koordinatı": x_koor,  # EKLENDİ
+                                "Y Koordinatı": y_koor,  # EKLENDİ
                                 "Hesap Kaynağı": kural,
                                 "Ham Metin": ham_metin
                             })
                         else:
-                            okunamayan_metinler.append({"Hatalı Format": ham_metin})
+                            okunamayan_metinler.append({
+                                "Hatalı Format": ham_metin,
+                                "X Koordinatı": x_koor,
+                                "Y Koordinatı": y_koor
+                            })
 
-            # Analiz Bitti, Verileri Görselleştir ve Excel'e Hazırla
             if blok_verileri:
                 st.success(f"🎉 İşlem Tamamlandı! Toplam {len(blok_verileri)} adet donatı kalemi işlendi.")
                 
@@ -171,7 +175,6 @@ if uploaded_file is not None:
                     margins_name='GENEL TOPLAM'
                 ).fillna(0).round(2)
 
-                # --- EKRANDA GÖSTERİM (SEKMELER) ---
                 tab1, tab2 = st.tabs(["📊 Eleman Bazlı İcmal (Pivot)", "📋 Tüm Poz Kayıtları"])
                 with tab1:
                     st.dataframe(pivot_icmal, use_container_width=True)
@@ -179,12 +182,10 @@ if uploaded_file is not None:
                     st.dataframe(df, use_container_width=True)
 
                 if okunamayan_metinler:
-                    st.warning(f"⚠️ Layer doğru seçilmesine rağmen {len(okunamayan_metinler)} adet yazının formatı anlaşılamadı.")
+                    st.warning(f"⚠️ {len(okunamayan_metinler)} adet yazının formatı anlaşılamadı.")
                     with st.expander("Okunamayan Metinleri Gör"):
                         st.dataframe(pd.DataFrame(okunamayan_metinler))
 
-                # --- EXCEL İNDİRME BUTONU ---
-                # Dosyayı sunucuya değil, direkt RAM'e (BytesIO) yazıyoruz ki butondan hemen indirilebilsin.
                 excel_buffer = io.BytesIO()
                 with pd.ExcelWriter(excel_buffer, engine='xlsxwriter') as writer:
                     df.to_excel(writer, sheet_name="TUM_KAYITLAR", index=False)
@@ -203,8 +204,8 @@ if uploaded_file is not None:
             else:
                 st.warning("Seçilen layer'da donatı formatına uygun metin bulunamadı. Lütfen layer'ı kontrol edin.")
 
-    # Geçici DXF dosyasını sunucudan temizle
     try:
         os.remove(dxf_yolu)
     except:
+        pass
         pass
